@@ -5,7 +5,7 @@ import "net/http"
 // tokenError is an authentication failure that renders as 401.
 type tokenError string
 
-func (e tokenError) Error() string   { return string(e) }
+func (e tokenError) Error() string { return string(e) }
 func (tokenError) StatusCode() int { return http.StatusUnauthorized }
 
 // The errors the guard and the token functions return. Each renders as

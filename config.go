@@ -2,6 +2,9 @@ package jwtauth
 
 import (
 	"errors"
+	"fmt"
+	"math"
+	"strconv"
 	"time"
 
 	"go.laravel.com/auth"
@@ -87,10 +90,86 @@ type Config[T any] struct {
 // configFromEnv reads the settings from the environment, with defaults for
 // any that aren't set.
 func configFromEnv[T any](env *config.Env, app *config.Config) (Config[T], error) {
-	return Config[T]{}, errors.New("jwtauth: configFromEnv is not implemented")
+	if _, ok := env.Lookup("JWT_PASSPHRASE"); ok {
+		return Config[T]{}, errors.New("jwtauth: JWT_PASSPHRASE is set, but encrypted private keys are unsupported. Decrypt the private key first (for example, with openssl pkcs8 -topk8 -nocrypt)")
+	}
+
+	return Config[T]{
+		Secret:               env.String("JWT_SECRET", ""),
+		PublicKey:            env.String("JWT_PUBLIC_KEY", ""),
+		PrivateKey:           env.String("JWT_PRIVATE_KEY", ""),
+		Algorithm:            Algorithm(env.String("JWT_ALGO", string(HS256))),
+		TTL:                  envDuration(env, "JWT_TTL", 60, time.Minute),
+		RefreshTTL:           envDuration(env, "JWT_REFRESH_TTL", 20160, time.Minute),
+		Leeway:               envDuration(env, "JWT_LEEWAY", 0, time.Second),
+		RequiredClaims:       []string{"iss", "iat", "exp", "nbf", "sub", "jti"},
+		LockSubject:          env.Bool("JWT_LOCK_SUBJECT", true),
+		Issuer:               env.String("JWT_ISSUER", app.App.URL),
+		Audience:             env.String("JWT_AUDIENCE", ""),
+		BlacklistEnabled:     env.Bool("JWT_BLACKLIST_ENABLED", true),
+		BlacklistGracePeriod: envDuration(env, "JWT_BLACKLIST_GRACE_PERIOD", 0, time.Second),
+		Sources:              []Source{Header{}, Query{}, Cookie{}},
+		Users:                auth.ModelUsers[T]{},
+	}, nil
+}
+
+func envDuration(env *config.Env, name string, fallback int64, unit time.Duration) time.Duration {
+	return env.Value(name, time.Duration(fallback)*unit, func(value string) (time.Duration, error) {
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || n < math.MinInt64/int64(unit) || n > math.MaxInt64/int64(unit) {
+			return 0, errors.New("isn't a whole number within the supported duration range")
+		}
+		return time.Duration(n) * unit, nil
+	})
 }
 
 // validate returns an error naming every invalid setting.
 func (c Config[T]) validate() error {
-	return errors.New("jwtauth: validate is not implemented")
+	var problems []error
+	switch c.Algorithm {
+	case HS256, HS384, HS512:
+		if len(c.Secret) < 32 {
+			problems = append(problems, errors.New("jwtauth: JWT_SECRET must be at least 32 bytes for HMAC algorithms"))
+		}
+	case RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, ES512, EdDSA:
+		if c.PrivateKey == "" && c.PublicKey == "" {
+			problems = append(problems, errors.New("jwtauth: JWT_PRIVATE_KEY or JWT_PUBLIC_KEY is required for asymmetric algorithms"))
+		}
+	default:
+		problems = append(problems, fmt.Errorf("jwtauth: JWT_ALGO %q is unsupported", c.Algorithm))
+	}
+	if c.TTL < 0 {
+		problems = append(problems, errors.New("jwtauth: JWT_TTL must be nonnegative"))
+	}
+	if c.TTL > 0 && c.RefreshTTL < c.TTL {
+		problems = append(problems, errors.New("jwtauth: JWT_REFRESH_TTL must be at least JWT_TTL"))
+	}
+	if c.Leeway < 0 {
+		problems = append(problems, errors.New("jwtauth: JWT_LEEWAY must be nonnegative"))
+	}
+	if c.BlacklistGracePeriod < 0 {
+		problems = append(problems, errors.New("jwtauth: JWT_BLACKLIST_GRACE_PERIOD must be nonnegative"))
+	}
+	for _, claim := range c.RequiredClaims {
+		switch claim {
+		case "iss", "sub", "nbf", "iat", "jti":
+		case "exp":
+			if c.TTL == 0 {
+				problems = append(problems, errors.New("jwtauth: JWT_TTL cannot be zero with exp in RequiredClaims"))
+			}
+		case "aud":
+			if c.Audience == "" {
+				problems = append(problems, errors.New("jwtauth: JWT_AUDIENCE is required with aud in RequiredClaims"))
+			}
+		default:
+			problems = append(problems, fmt.Errorf("jwtauth: RequiredClaims includes unsupported claim %q", claim))
+		}
+	}
+	if len(c.Sources) == 0 {
+		problems = append(problems, errors.New("jwtauth: Sources must include at least one token source"))
+	}
+	if c.Users == nil {
+		problems = append(problems, errors.New("jwtauth: Users must be set"))
+	}
+	return errors.Join(problems...)
 }
