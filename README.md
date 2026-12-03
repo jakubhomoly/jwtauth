@@ -2,7 +2,7 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/jakubhomoly/jwtauth.svg)](https://pkg.go.dev/github.com/jakubhomoly/jwtauth)
 [![CI](https://github.com/jakubhomoly/jwtauth/actions/workflows/ci.yml/badge.svg)](https://github.com/jakubhomoly/jwtauth/actions/workflows/ci.yml)
-[![Go Version](https://img.shields.io/github/go-mod/go-version/jakubhomoly/jwtauth)](go.mod)
+[![Go Version](https://img.shields.io/badge/go-1.27+-00ADD8?logo=go)](go.mod)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **JWT authentication for [Laravel Go](https://laravel.com/go/docs).**
