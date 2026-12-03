@@ -25,9 +25,11 @@ const (
 //
 // Entries are strings, either unix seconds or blacklistForever, because every
 // cache store round-trips them through JSON and one Go type then decodes both.
-func (p *Package[T]) blacklist(ctx context.Context, claims *Claims, forever bool) error {
+// It reports whether this call wrote the entry, rather than finding one that
+// an earlier call wrote.
+func (p *Package[T]) blacklist(ctx context.Context, claims *Claims, forever bool) (bool, error) {
 	if claims.ID == "" {
-		return invalid(fmt.Errorf("the token has no jti claim to blacklist it by"))
+		return false, invalid(fmt.Errorf("the token has no jti claim to blacklist it by"))
 	}
 	now := date.Now(ctx)
 	key, ttl := blacklistPrefix+claims.ID, p.blacklistTTL(claims, now)
@@ -35,13 +37,11 @@ func (p *Package[T]) blacklist(ctx context.Context, claims *Claims, forever bool
 	if forever {
 		// Put rather than Add: a forever entry can only take effect sooner
 		// than a grace-period entry that a refresh already wrote.
-		return cache.Put(ctx, key, blacklistForever, ttl)
+		return true, cache.Put(ctx, key, blacklistForever, ttl)
 	}
 	// Add keeps the first entry when parallel requests refresh the same
 	// token, so a later one can't push the grace period back.
-	_, err := cache.Add(ctx, key, strconv.FormatInt(now.Add(p.cfg.BlacklistGracePeriod).Unix(), 10), ttl)
-
-	return err
+	return cache.Add(ctx, key, strconv.FormatInt(now.Add(p.cfg.BlacklistGracePeriod).Unix(), 10), ttl)
 }
 
 // blacklisted reports whether claims' token has a blacklist entry that has

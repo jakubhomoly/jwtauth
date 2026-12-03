@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -128,7 +129,10 @@ func (c Config[T]) validate() error {
 	var problems []error
 	switch c.Algorithm {
 	case HS256, HS384, HS512:
-		if len(c.Secret) < 32 {
+		// A missing secret is reported when a token is issued or parsed
+		// instead, because the app must start for `laravel jwt:secret` to
+		// generate one.
+		if c.Secret != "" && len(c.Secret) < 32 {
 			problems = append(problems, errors.New("jwtauth: JWT_SECRET must be at least 32 bytes for HMAC algorithms"))
 		}
 	case RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, ES512, EdDSA:
@@ -137,6 +141,9 @@ func (c Config[T]) validate() error {
 		}
 	default:
 		problems = append(problems, fmt.Errorf("jwtauth: JWT_ALGO %q is unsupported", c.Algorithm))
+	}
+	if c.TTL > 0 && c.TTL < time.Second {
+		problems = append(problems, errors.New("jwtauth: JWT_TTL must be zero or at least a second"))
 	}
 	if c.TTL < 0 {
 		problems = append(problems, errors.New("jwtauth: JWT_TTL must be nonnegative"))
@@ -152,7 +159,11 @@ func (c Config[T]) validate() error {
 	}
 	for _, claim := range c.RequiredClaims {
 		switch claim {
-		case "iss", "sub", "nbf", "iat", "jti":
+		case "sub", "nbf", "iat", "jti":
+		case "iss":
+			if c.Issuer == "" {
+				problems = append(problems, errors.New("jwtauth: JWT_ISSUER or APP_URL is required with iss in RequiredClaims"))
+			}
 		case "exp":
 			if c.TTL == 0 {
 				problems = append(problems, errors.New("jwtauth: JWT_TTL cannot be zero with exp in RequiredClaims"))
@@ -164,6 +175,9 @@ func (c Config[T]) validate() error {
 		default:
 			problems = append(problems, fmt.Errorf("jwtauth: RequiredClaims includes unsupported claim %q", claim))
 		}
+	}
+	if c.BlacklistEnabled && !slices.Contains(c.RequiredClaims, "jti") {
+		problems = append(problems, errors.New("jwtauth: RequiredClaims must include jti while JWT_BLACKLIST_ENABLED is on, because the blacklist tracks tokens by jti"))
 	}
 	if len(c.Sources) == 0 {
 		problems = append(problems, errors.New("jwtauth: Sources must include at least one token source"))

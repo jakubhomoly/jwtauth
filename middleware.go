@@ -68,15 +68,20 @@ func (Refresh[T]) Handle(r *web.Request, next web.Next) *web.Response {
 
 // AuthenticateAndRenew requires a valid JWT and rotates it after the handler
 // returns, sending the replacement in the response's Authorization header.
+// When the token can no longer be refreshed, the response has no new token.
 type AuthenticateAndRenew[T any] struct{}
 
 // Handle leaves the original token usable while the handler runs.
 func (AuthenticateAndRenew[T]) Handle(r *web.Request, next web.Next) *web.Response {
 	return Authenticate[T]().Handle(r, func(r *web.Request) *web.Response {
 		response := next(r)
+		// The handler already ran, so a token that can't be renewed (past its
+		// refresh window) keeps the handler's response, without a new token.
 		token, err := RefreshToken[T](r)
 		if err != nil {
-			return web.Fail(err)
+			r.Report(err)
+
+			return response
 		}
 
 		return response.WithHeader("Authorization", "Bearer "+token.AccessToken)

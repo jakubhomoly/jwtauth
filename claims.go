@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -22,7 +23,7 @@ type Claims struct {
 }
 
 // reservedClaims are the claims Claims keeps in typed fields, so Custom can't
-// hold them.
+// hold them, in any letter case.
 var reservedClaims = map[string]bool{
 	"iss": true, "sub": true, "aud": true, "exp": true, "nbf": true, "iat": true, "jti": true, "prv": true,
 }
@@ -44,7 +45,7 @@ func (c Claims) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	for name, value := range c.Custom {
-		if reservedClaims[name] {
+		if isReserved(name) {
 			return nil, collisionError(name)
 		}
 		raw, err := json.Marshal(value)
@@ -115,6 +116,19 @@ func (c *Claims) Get(name string) (any, bool) {
 	value, ok := c.Custom[name]
 
 	return value, ok
+}
+
+// isReserved reports whether name would decode into a typed field.
+// encoding/json matches field names with Unicode case folding, so "SUB" and
+// "ſub" both land in Subject.
+func isReserved(name string) bool {
+	for reserved := range reservedClaims {
+		if strings.EqualFold(name, reserved) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func collisionError(name string) error {

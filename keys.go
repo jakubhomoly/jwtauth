@@ -17,6 +17,8 @@ type keyset struct {
 	method    jwt.SigningMethod
 	signKey   any
 	verifyKey any
+	// missing is why the keyset can't sign or verify, when JWT_SECRET is unset.
+	missing error
 }
 
 // loadKeys builds the keyset for cfg's algorithm, and checks that the private
@@ -25,6 +27,9 @@ func loadKeys[T any](cfg Config[T]) (keyset, error) {
 	method := jwt.GetSigningMethod(string(cfg.Algorithm))
 	switch method.(type) {
 	case *jwt.SigningMethodHMAC:
+		if cfg.Secret == "" {
+			return keyset{method: method, missing: errors.New("jwtauth: JWT_SECRET is not set: run `laravel jwt:secret`")}, nil
+		}
 		secret := []byte(cfg.Secret)
 		return keyset{method: method, signKey: secret, verifyKey: secret}, nil
 	case *jwt.SigningMethodRSA, *jwt.SigningMethodRSAPSS:

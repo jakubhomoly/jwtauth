@@ -37,11 +37,13 @@ Without `--force`, the command asks before replacing a secret that's set. In non
 // routes/api.go
 func API(route *routing.Router, cfg *config.Config) {
 	route.Post("/login", tokens.Store)
+	// Outside Authenticate, which rejects expired tokens: refresh accepts an
+	// expired token inside the refresh window.
+	route.Post("/refresh", tokens.Update)
 
 	route.Middleware(jwtauth.Authenticate[models.User]()).Group(func(route *routing.Router) {
 		route.Get("/me", users.Me)
 		route.Post("/logout", tokens.Destroy)
-		route.Post("/refresh", tokens.Update)
 	})
 }
 ```
@@ -117,7 +119,9 @@ Settings come from the environment. All are optional except the key material for
 
 `JWT_PASSPHRASE` isn't supported. If it's set, the application refuses to start. See [Asymmetric keys](#asymmetric-keys).
 
-The application also refuses to start on an unknown algorithm, a missing or short `JWT_SECRET` with an `HS*` algorithm, missing keys with an asymmetric one, a negative `JWT_TTL`, `JWT_LEEWAY`, or `JWT_BLACKLIST_GRACE_PERIOD`, or a `JWT_REFRESH_TTL` below `JWT_TTL`.
+The application also refuses to start on an unknown algorithm, a `JWT_SECRET` shorter than 32 bytes with an `HS*` algorithm, missing keys with an asymmetric one, a negative `JWT_TTL`, `JWT_LEEWAY`, or `JWT_BLACKLIST_GRACE_PERIOD`, a `JWT_REFRESH_TTL` below `JWT_TTL`, `iss` required with no issuer, `jti` not required while the blacklist is on, or `CACHE_STORE=discard` while the blacklist is on.
+
+A *missing* `JWT_SECRET` doesn't stop the app from starting, so `laravel jwt:secret` can run on a fresh install. Until it's set, issuing or parsing a token fails with a server error that says to run `laravel jwt:secret`.
 
 ### Code-only settings
 
@@ -148,7 +152,7 @@ jwtauth.New[models.User](func(cfg *jwtauth.Config[models.User]) {
 | `jwtauth.Authenticate[T]()` | Requires a valid token. Missing or invalid returns 401. | `auth:api`, `jwt.auth` |
 | `jwtauth.Optional[T]()` | Authenticates when a valid token is present. Otherwise the request continues as a guest. | `jwt.check` |
 | `jwtauth.Refresh[T]{}` | Refreshes the request's token before the handler, logs in its user, and sets `Authorization: Bearer <new token>` on the response. Accepts an expired token inside the refresh window. | `jwt.refresh` |
-| `jwtauth.AuthenticateAndRenew[T]{}` | Authenticates, runs the handler, then refreshes the token and sets the response header. | `jwt.renew` |
+| `jwtauth.AuthenticateAndRenew[T]{}` | Authenticates, runs the handler, then refreshes the token and sets the response header. Past the refresh window, the handler's response goes out without a new token. | `jwt.renew` |
 
 `Authenticate` and `Optional` are functions that return middleware. `Refresh` and `AuthenticateAndRenew` are struct types you use as values:
 
@@ -263,7 +267,7 @@ func Role(r *web.Request) *web.Response {
 
 **Grace period.** `JWT_BLACKLIST_GRACE_PERIOD` keeps a refreshed token working for that many seconds, so parallel requests that hold the old token can finish after one of them refreshes. If several requests refresh the same token at once, the first entry wins and the grace period runs from it. A second refresh of the same token fails with `ErrTokenBlacklisted` once the grace period ends.
 
-**Invalidate forever.** `Invalidate(ctx, raw, false)` blacklists after the grace period, like a refresh. `Invalidate(ctx, raw, true)` blacklists at once, ignoring the grace period. Invalidating an already blacklisted token succeeds. With `JWT_BLACKLIST_ENABLED=false`, `Invalidate` does nothing and refreshing doesn't block the old token.
+**Invalidate forever.** `Invalidate(ctx, raw, false)` blacklists after the grace period, like a refresh. `Invalidate(ctx, raw, true)` blacklists at once, ignoring the grace period. Invalidating an already blacklisted token succeeds. Laravel Go requires a lifetime on every cached value, so an entry lasts until the token could no longer be used (its `exp` or the end of its refresh window, whichever is later); for a token without `exp` (`JWT_TTL=0`), the entry lasts 10 years. With `JWT_BLACKLIST_ENABLED=false`, `Invalidate` does nothing and refreshing doesn't block the old token.
 
 > **Cache store.** The blacklist lives in the cache. With `CACHE_STORE=memory`, each process has its own cache, so a token logged out on one server is still valid on the others, and every entry is lost on restart. Use the `database` or `redis` store whenever the application runs more than one process.
 

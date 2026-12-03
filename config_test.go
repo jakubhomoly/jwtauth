@@ -118,7 +118,7 @@ func TestConfigValidate(t *testing.T) {
 	}{
 		{"defaults with secret", func(c *Config[configUser]) {}, ""},
 		{"unknown algorithm", func(c *Config[configUser]) { c.Algorithm = "none" }, "JWT_ALGO"},
-		{"missing secret", func(c *Config[configUser]) { c.Secret = "" }, "JWT_SECRET"},
+		{"missing secret", func(c *Config[configUser]) { c.Secret = "" }, ""},
 		{"short secret", func(c *Config[configUser]) { c.Secret = strings.Repeat("x", 31) }, "JWT_SECRET"},
 		{"secret bytes", func(c *Config[configUser]) { c.Secret = strings.Repeat("é", 16) }, ""},
 		{"missing asymmetric key", func(c *Config[configUser]) { c.Algorithm = ES512 }, "JWT_PRIVATE_KEY"},
@@ -128,19 +128,22 @@ func TestConfigValidate(t *testing.T) {
 		{"negative leeway", func(c *Config[configUser]) { c.Leeway = -time.Second }, "JWT_LEEWAY"},
 		{"negative grace period", func(c *Config[configUser]) { c.BlacklistGracePeriod = -time.Second }, "JWT_BLACKLIST_GRACE_PERIOD"},
 		{"zero TTL with exp", func(c *Config[configUser]) { c.TTL = 0 }, "JWT_TTL"},
-		{"zero TTL without exp", func(c *Config[configUser]) { c.TTL, c.RequiredClaims = 0, []string{"iss"} }, ""},
+		{"zero TTL without exp", func(c *Config[configUser]) { c.TTL, c.RequiredClaims = 0, []string{"iss", "jti"} }, ""},
+		{"required issuer absent", func(c *Config[configUser]) { c.Issuer = "" }, "JWT_ISSUER"},
+		{"blacklist without jti", func(c *Config[configUser]) { c.RequiredClaims = []string{"sub"} }, "jti"},
+		{"no blacklist without jti", func(c *Config[configUser]) { c.RequiredClaims, c.BlacklistEnabled = []string{"sub"}, false }, ""},
 		{"short refresh TTL", func(c *Config[configUser]) { c.RefreshTTL = c.TTL - time.Minute }, "JWT_REFRESH_TTL"},
 		{"equal refresh TTL", func(c *Config[configUser]) { c.RefreshTTL = c.TTL }, ""},
 		{"unknown required claim", func(c *Config[configUser]) { c.RequiredClaims = []string{"custom"} }, "RequiredClaims"},
 		{"required audience absent", func(c *Config[configUser]) { c.RequiredClaims = []string{"aud"} }, "JWT_AUDIENCE"},
-		{"required audience configured", func(c *Config[configUser]) { c.RequiredClaims, c.Audience = []string{"aud"}, "api" }, ""},
+		{"required audience configured", func(c *Config[configUser]) { c.RequiredClaims, c.Audience = []string{"aud", "jti"}, "api" }, ""},
 		{"no sources", func(c *Config[configUser]) { c.Sources = nil }, "Sources"},
 		{"no users", func(c *Config[configUser]) { c.Users = nil }, "Users"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, err := configFromEnv[configUser](config.NewEnv(map[string]string{
 				"JWT_SECRET": strings.Repeat("x", 32),
-			}), &config.Config{})
+			}), &config.Config{App: config.App{URL: "https://example.test"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -158,7 +161,7 @@ func TestConfigValidate(t *testing.T) {
 }
 
 func TestConfigValidateJoinsErrors(t *testing.T) {
-	cfg := Config[configUser]{Algorithm: HS256, Leeway: -time.Second}
+	cfg := Config[configUser]{Algorithm: HS256, Secret: "short", Leeway: -time.Second}
 	err := cfg.validate()
 	joined, ok := err.(interface{ Unwrap() []error })
 	if !ok {
@@ -172,5 +175,12 @@ func TestConfigValidateJoinsErrors(t *testing.T) {
 		if !strings.HasPrefix(problem.Error(), "jwtauth: ") || !strings.Contains(problem.Error(), want[i]) {
 			t.Errorf("problem = %v, want jwtauth error mentioning %s", problem, want[i])
 		}
+	}
+}
+
+func TestConfigValidateRejectsSubsecondTTL(t *testing.T) {
+	cfg := Config[configUser]{Algorithm: HS256, TTL: 500 * time.Millisecond}
+	if err := cfg.validate(); err == nil || !strings.Contains(err.Error(), "JWT_TTL must be zero or at least a second") {
+		t.Errorf("validate() = %v, want a subsecond JWT_TTL error", err)
 	}
 }

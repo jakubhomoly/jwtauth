@@ -253,3 +253,21 @@ func TestBlacklistEntryForTokenWithoutExpiryOutlivesWindow(t *testing.T) {
 		t.Errorf("Parse five years later = %v, want ErrTokenBlacklisted", err)
 	}
 }
+
+func TestRefreshLosingTheRaceWithoutGraceFails(t *testing.T) {
+	t.Parallel()
+	p, client := newTestPackage(t, nil)
+	old := issue(t, client.Context(), p, &testUser{ID: 1})
+
+	// A parallel refresh wrote its entry after this one's blacklist read; an
+	// entry that takes effect later stands in for that, since it doesn't make
+	// the token blacklisted yet.
+	jti := unverified(t, old.AccessToken).ID
+	if err := cache.Put(client.Context(), blacklistPrefix+jti, "9999999999", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := p.Refresh(client.Context(), old.AccessToken); !errors.Is(err, ErrTokenBlacklisted) {
+		t.Errorf("Refresh error = %v, want ErrTokenBlacklisted", err)
+	}
+}

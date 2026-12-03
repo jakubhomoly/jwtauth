@@ -243,3 +243,78 @@ func TestJWTStartupRequiresRSAKey(t *testing.T) {
 		t.Errorf("startup error = %v, want an error about missing RSA keys", err)
 	}
 }
+
+func TestJWTFreshInstallRunsSecretCommand(t *testing.T) {
+	client := testapp.New(t, nil, laraveltest.Env(map[string]string{"JWT_SECRET": ""}))
+
+	client.Command("jwt:secret --show").AssertSuccessful()
+	testapp.CreateUser(t, client, email, password)
+	client.PostJSON("/login", credentials(password)).AssertServerError()
+}
+
+func TestJWTStartupRejectsDiscardCacheWithBlacklist(t *testing.T) {
+	app, err := laravel.New(laravel.Options{
+		Env: config.NewEnv(map[string]string{
+			"APP_ENV":     string(config.Testing),
+			"CACHE_STORE": "discard",
+			"JWT_SECRET":  strings.Repeat("x", 32),
+		}),
+		Packages: []laravel.Package{jwtauth.New[testapp.User]()},
+	})
+	if err == nil {
+		defer app.Close()
+		t.Error("startup succeeded with CACHE_STORE=discard and the blacklist on")
+	} else if !strings.Contains(err.Error(), "CACHE_STORE=discard") {
+		t.Errorf("startup error = %v, want one about CACHE_STORE=discard", err)
+	}
+}
+
+func TestJWTRenewPastRefreshWindowKeepsResponse(t *testing.T) {
+	client := testapp.New(t, func(cfg *jwtauth.Config[testapp.User]) {
+		cfg.RefreshTTL = cfg.TTL
+	})
+	user := testapp.CreateUser(t, client, email, password)
+	raw := logIn(t, client).AccessToken
+
+	// The refreshed token keeps the first iat, so it outlives the refresh
+	// window: valid for an hour from now, refreshable for only half that.
+	client.Travel(30 * time.Minute)
+	fresh := client.WithToken(raw).PostJSON("/refresh", nil).AssertOK().JSON[jwtauth.Token]()
+	client.Travel(40 * time.Minute)
+
+	res := client.WithToken(fresh.AccessToken).Get("/renewing").AssertOK().AssertJSONPath("id", user.ID)
+	if header := res.Header.Get("Authorization"); header != "" {
+		t.Errorf("Authorization = %q, want none once the token can't be refreshed", header)
+	}
+}
+
+func TestJWTSecondAppKeepsItsOwnKeys(t *testing.T) {
+	pkg := jwtauth.New[testapp.User]()
+	build := func(secret string) *laravel.App {
+		app, err := laravel.New(laravel.Options{
+			Env: config.NewEnv(map[string]string{
+				"APP_ENV":     string(config.Testing),
+				"CACHE_STORE": "memory",
+				"JWT_SECRET":  secret,
+			}),
+			Packages: []laravel.Package{pkg},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { app.Close() })
+
+		return app
+	}
+
+	ctx := build(strings.Repeat("a", 32)).Context(context.Background())
+	token, err := jwtauth.From[testapp.User](ctx).Issue(ctx, &testapp.User{ID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	build(strings.Repeat("b", 32))
+
+	if _, err := jwtauth.From[testapp.User](ctx).Parse(ctx, token.AccessToken); err != nil {
+		t.Errorf("the first app rejected its own token after a second app started: %v", err)
+	}
+}

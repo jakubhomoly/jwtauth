@@ -22,7 +22,7 @@ func TestStartupRejectsInvalidConfig(t *testing.T) {
 	}))
 	_, err := laravel.New(laravel.Options{
 		Config:   appConfig,
-		Env:      config.NewEnv(map[string]string{"JWT_ALGO": "HS256"}),
+		Env:      config.NewEnv(map[string]string{"JWT_ALGO": "HS256", "JWT_SECRET": "too short"}),
 		Packages: []laravel.Package{jwtauth.New[user]()},
 	})
 	if err == nil || !strings.Contains(err.Error(), "JWT_SECRET") {

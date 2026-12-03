@@ -344,3 +344,44 @@ func TestUserForFindsTheSubject(t *testing.T) {
 		t.Errorf("userFor(99) = %v, want ErrUserNotFound", err)
 	}
 }
+
+func TestIssueRejectsUnusableTTL(t *testing.T) {
+	t.Parallel()
+	p, client := newTestPackage(t, nil)
+
+	for _, ttl := range []time.Duration{0, 500 * time.Millisecond} {
+		if _, err := p.Issue(client.Context(), &testUser{ID: 1}, WithTTL(ttl)); err == nil {
+			t.Errorf("Issue accepted WithTTL(%s), which Parse would reject", ttl)
+		}
+	}
+}
+
+func TestMissingSecretFailsIssueAndParse(t *testing.T) {
+	t.Parallel()
+	p, client := newTestPackage(t, nil)
+	token := issue(t, client.Context(), p, &testUser{ID: 1})
+	keys, err := loadKeys(Config[testUser]{Algorithm: HS256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.keys = keys
+
+	if _, err := p.Issue(client.Context(), &testUser{ID: 1}); err == nil || !strings.Contains(err.Error(), "jwt:secret") {
+		t.Errorf("Issue error = %v, want one naming jwt:secret", err)
+	}
+	if _, err := p.Parse(client.Context(), token.AccessToken); err == nil || !strings.Contains(err.Error(), "jwt:secret") {
+		t.Errorf("Parse error = %v, want one naming jwt:secret", err)
+	}
+}
+
+func TestIssueRejectsCaseVariantsOfRegisteredClaims(t *testing.T) {
+	t.Parallel()
+	p, client := newTestPackage(t, nil)
+
+	if _, err := p.Issue(client.Context(), &testUser{ID: 1}, WithClaims(map[string]any{"SUB": 7})); err == nil {
+		t.Error("Issue accepted SUB, which parsing would decode into sub")
+	}
+	if _, err := p.Issue(client.Context(), &testUser{ID: 1}, WithClaims(map[string]any{"ſub": 7})); err == nil {
+		t.Error("Issue accepted ſub, which parsing would decode into sub")
+	}
+}

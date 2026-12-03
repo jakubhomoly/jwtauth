@@ -11,6 +11,7 @@ package jwtauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 
@@ -21,6 +22,8 @@ import (
 // type T. Install it with laravel.Options.Packages, and reach it from a
 // context with [From].
 type Package[T any] struct {
+	// configure is set on the value New returns; the rest on the value
+	// Register installs.
 	configure []func(cfg *Config[T])
 
 	cfg  Config[T]
@@ -49,17 +52,24 @@ func (p *Package[T]) Register(app *laravel.Registrar) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
+	// The discard store accepts writes and never returns them, so logout and
+	// refresh would report success while old tokens keep working.
+	if cfg.BlacklistEnabled && app.Config().Cache.Store == "discard" {
+		return errors.New("jwtauth: CACHE_STORE=discard can't hold the token blacklist: use another store, or set JWT_BLACKLIST_ENABLED=false")
+	}
 	keys, err := loadKeys(cfg)
 	if err != nil {
 		return err
 	}
 
-	p.cfg, p.keys, p.prv = cfg, keys, ""
+	// Each application gets its own value, so building a second app from the
+	// same options can't swap the keys of one that is already serving.
+	installed := &Package[T]{cfg: cfg, keys: keys}
 	if cfg.LockSubject {
-		p.prv = subjectLock[T]()
+		installed.prv = subjectLock[T]()
 	}
 
-	app.Services(p)
+	app.Services(installed)
 	app.Commands(&secretCommand{basePath: app.Config().App.BasePath})
 
 	return nil
@@ -69,11 +79,6 @@ func (p *Package[T]) Register(app *laravel.Registrar) error {
 // when the application didn't list jwtauth.New[T]() in its packages.
 func From[T any](ctx context.Context) *Package[T] {
 	return laravel.ServicesOf[*Package[T]](ctx)
-}
-
-// Config returns a copy of the package's settings.
-func (p *Package[T]) Config() Config[T] {
-	return p.cfg
 }
 
 // subjectLock returns the prv claim for T: a hash of its type, so a token

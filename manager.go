@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -65,7 +66,7 @@ func (p *Package[T]) Issue(ctx context.Context, user *T, opts ...IssueOption) (T
 	}
 	maps.Copy(custom, o.claims)
 	for name := range custom {
-		if reservedClaims[name] {
+		if isReserved(name) {
 			return Token{}, collisionError(name)
 		}
 	}
@@ -119,8 +120,14 @@ func (p *Package[T]) Refresh(ctx context.Context, raw string) (Token, error) {
 		return Token{}, err
 	}
 	if p.cfg.BlacklistEnabled {
-		if err := p.blacklist(ctx, old, false); err != nil {
+		added, err := p.blacklist(ctx, old, false)
+		if err != nil {
 			return Token{}, err
+		}
+		// Without a grace period, only the first of two parallel refreshes of
+		// a token may get a replacement.
+		if !added && p.cfg.BlacklistGracePeriod == 0 {
+			return Token{}, ErrTokenBlacklisted
 		}
 	}
 
@@ -139,16 +146,24 @@ func (p *Package[T]) Invalidate(ctx context.Context, raw string, forever bool) e
 		return err
 	}
 
-	return p.blacklist(ctx, claims, forever)
+	_, err = p.blacklist(ctx, claims, forever)
+
+	return err
 }
 
 // sign sets the claims that every new token gets fresh, and signs claims.
 func (p *Package[T]) sign(claims *Claims, now time.Time, ttl time.Duration) (Token, error) {
+	if p.keys.missing != nil {
+		return Token{}, p.keys.missing
+	}
 	if p.keys.signKey == nil {
 		return Token{}, errors.New("jwtauth: no private key is configured, so tokens can be verified but not issued")
 	}
-	if ttl < 0 {
-		return Token{}, fmt.Errorf("jwtauth: the token TTL %s is negative", ttl)
+	if ttl < 0 || (ttl > 0 && ttl < time.Second) {
+		return Token{}, fmt.Errorf("jwtauth: the token TTL %s must be zero or at least a second", ttl)
+	}
+	if ttl == 0 && slices.Contains(p.cfg.RequiredClaims, "exp") {
+		return Token{}, errors.New("jwtauth: a token without expiry needs exp removed from RequiredClaims")
 	}
 
 	jti := make([]byte, 16)
@@ -190,6 +205,9 @@ const (
 func (p *Package[T]) decode(ctx context.Context, raw string, mode decodeMode) (*Claims, error) {
 	if raw == "" {
 		return nil, ErrTokenAbsent
+	}
+	if p.keys.missing != nil {
+		return nil, p.keys.missing
 	}
 
 	now := date.Now(ctx)
